@@ -4658,11 +4658,9 @@ impl Studio {
                 });
             }
             "batch-names" => {
-                let count = serde_json::from_str::<serde_json::Value>(&original)
-                    .ok()
-                    .and_then(|value| value.get("tracks").and_then(serde_json::Value::as_array))
-                    .map(|items| items.iter().filter_map(|item| item.get("index").and_then(serde_json::Value::as_u64)).max().map(|number| number as usize + 1).unwrap_or(0))
-                    .unwrap_or(0);
+                let count = serde_json::from_str::<serde_json::Value>(&original).ok().map(|value| {
+                    value.get("tracks").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.get("index").and_then(serde_json::Value::as_u64)).max().map(|number| number as usize + 1).unwrap_or(0)).unwrap_or(0)
+                }).unwrap_or(0);
                 self.spawn_job(cx, move || match llm::match_names(&config, &sent, count) {
                     Ok(items) => JobMsg::NameMatches(Ok(items)),
                     Err(error) => JobMsg::NameMatches(Err(error.to_string())),
