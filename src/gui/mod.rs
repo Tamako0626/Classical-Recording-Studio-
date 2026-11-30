@@ -20,7 +20,7 @@ use gpui_kit::{
 use crate::chrome;
 use crate::export::TrackReport;
 use crate::ffmpeg::{self, Binaries, Cancel};
-use crate::llm::{EnglishSuggestion, LlmConfig, NameHit, SessionCandidate};
+use crate::llm::{EnglishSuggestion, LlmConfig, NameHit, NameMatch, ProgramCandidate, SessionCandidate};
 use crate::program::ImportedProgram;
 use crate::mb::WorkHit;
 use crate::model::{Project, Settings, Track, Workspace, TAG_KEYS};
@@ -86,7 +86,9 @@ enum JobMsg {
     Play(Result<PlayedClip, String>),
     Import { cd: bool, include_tracks: bool, text: String, task: String, request: String, images: Vec<std::path::PathBuf> },
     Sessions(Result<Vec<SessionCandidate>, String>),
+    Programs(Result<Vec<ProgramCandidate>, String>),
     Names(Result<Vec<NameHit>, String>),
+    NameMatches(Result<Vec<NameMatch>, String>),
     Parts(Result<String, String>),
     Groups(Result<Vec<crate::llm::MergeSuggestion>, String>),
     Models(Result<Vec<String>, String>),
@@ -102,6 +104,7 @@ enum JobMsg {
 pub(super) enum AiKind {
     Facts { include_tracks: bool, cd: bool },
     Names,
+    BatchNames,
     Movements,
     Groups,
     English,
@@ -234,6 +237,7 @@ pub struct Studio {
     program_rows: Vec<ProgramRow>,
     program_track_sig: String,
     session_hits: Vec<SessionCandidate>,
+    program_hits: Vec<ProgramCandidate>,
     name_hits: Vec<NameHit>,
     model_choices: Vec<String>,
     pending_import: Option<ImportedProgram>,
@@ -553,6 +557,7 @@ impl Studio {
             program_rows: Vec::new(),
             program_track_sig: String::new(),
             session_hits: Vec::new(),
+            program_hits: Vec::new(),
             name_hits: Vec::new(),
             model_choices: Vec::new(),
             pending_import: None,
@@ -1013,6 +1018,31 @@ impl Studio {
                 self.status = note.into();
             }
             JobMsg::Sessions(Err(text)) => self.show_error(text, cx),
+            JobMsg::Programs(Ok(items)) => {
+                let note = if items.is_empty() {
+                    "没有找到带来源的节目单. 可以补充日期或音乐厅后再查.".to_string()
+                } else if items.len() == 1 {
+                    "已把联网节目单填进核对表. 请核对后再填入分轨页.".to_string()
+                } else {
+                    format!("找到 {} 份节目单. 点一条填入核对表.", items.len())
+                };
+                if self.program_open && !self.program_session && items.len() == 1 {
+                    self.program_pending = Some(crate::llm::render_program(&items[0]));
+                }
+                self.program_hits = items;
+                if self.program_open {
+                    self.program_note = note.clone().into();
+                }
+                self.status = note.into();
+            }
+            JobMsg::Programs(Err(text)) => {
+                if self.program_open {
+                    self.program_note = text.clone().into();
+                }
+                self.show_error(text, cx);
+            }
+            JobMsg::NameMatches(Ok(items)) => self.stage_name_matches(items),
+            JobMsg::NameMatches(Err(text)) => self.show_error(text, cx),
             JobMsg::Names(Ok(items)) => {
                 self.name_hits = items;
                 if self.name_open {

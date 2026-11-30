@@ -94,6 +94,7 @@ impl Studio {
                                 .flex_row()
                                 .gap(px(8.))
                                 .child(plain_btn(Button::new("match-all-names").label("一键匹配全部文件名").on_click(cx.listener(|this, _, window, cx| this.match_filenames(false, window, cx)))))
+                                .child(plain_btn(Button::new("match-all-ai").label("一键 AI 匹配全部曲目").disabled(self.busy).on_click(cx.listener(|this, _, _, cx| this.model_all_names(cx)))))
                                 .child(plain_btn(Button::new("fill-tags").label("按场次更新全部标签").on_click(cx.listener(|this, _, window, cx| this.fill_tags(window, cx)))))
                                 .child(primary_btn(Button::new("add-track").label(chrome::label::ADD_TRACK).on_click(cx.listener(|this, _, window, cx| this.add_track(window, cx)))))
                                 .child(plain_btn(Button::new("add-at-playhead").label("＋ 从播放位置添加").on_click(cx.listener(|this, _, window, cx| this.add_at_playhead(window, cx))))),
@@ -1978,9 +1979,14 @@ impl Studio {
         self.program_overwrite = false;
         self.program_replace = false;
         self.program_pending = None;
+        self.program_hits.clear();
         self.program_rows.clear();
         self.program_track_sig.clear();
-        self.program_note = "上传图片, TXT, 或粘贴文字. 识别结果会填进下面的核对表.".into();
+        self.program_note = if session_only {
+            "上传图片, TXT, 或粘贴文字. 识别结果会填进下面的核对表.".into()
+        } else {
+            "可以上传图片或 TXT, 也可以按已知场次联网查询节目单, 不用截图.".into()
+        };
         super::set_area(&self.program_text, "", window, cx);
         self.program_seen.clear();
         if let Some(values) = values {
@@ -2078,7 +2084,7 @@ impl Studio {
         let mut tracks = div().flex().flex_col().gap(px(6.));
         if !self.program_session {
             if self.program_rows.is_empty() {
-                tracks = tracks.child(div().text_size(px(12.)).text_color(rgb(0x66647a)).child("曲目会在识别文字后出现在这里. 用「1. 曲名」这样的行."));
+                tracks = tracks.child(div().text_size(px(12.)).text_color(rgb(0x66647a)).child("曲目会在识别或联网查询后出现在这里."));
             }
             for (index, row) in self.program_rows.iter().enumerate() {
                 let on = row.on;
@@ -2109,6 +2115,12 @@ impl Studio {
                 let label = [hit.name.as_str(), hit.performer.as_str(), hit.date.as_str(), hit.venue.as_str()].into_iter().filter(|item| !item.is_empty()).collect::<Vec<_>>().join(" · ");
                 hits = hits.child(plain_btn(Button::new(SharedString::from(format!("program-session-{index}"))).label(format!("使用此场次  {label}")).on_click(cx.listener(move |this, _, window, cx| this.use_program_session(index, window, cx)))));
             }
+        } else {
+            for (index, hit) in self.program_hits.iter().enumerate() {
+                let label = [hit.name.as_str(), hit.performer.as_str(), hit.date.as_str(), hit.venue.as_str()].into_iter().filter(|item| !item.is_empty()).collect::<Vec<_>>().join(" · ");
+                let source = hit.sources.first().map(|item| item.title.as_str()).unwrap_or("");
+                hits = hits.child(plain_btn(Button::new(SharedString::from(format!("program-web-{index}"))).label(format!("使用此节目单  {label} · {} 首 · {source}", hit.tracks.len())).on_click(cx.listener(move |this, _, _, cx| this.use_program_hit(index, cx)))));
+            }
         }
         div()
             .flex()
@@ -2127,7 +2139,7 @@ impl Studio {
             .child(div().text_size(px(12.)).text_color(rgb(0x66647a)).child("输入或粘贴文字, 也可校对识别原文"))
             .child(Textarea::new(&self.program_text).h(px(132.)))
             .child(plain_btn(Button::new("program-model").label("用模型识别图片或文件").disabled(self.busy).on_click(cx.listener(|this, _, _, cx| this.recognize_program(cx)))))
-            .child(div().text_size(px(12.)).text_color(rgb(0x66647a)).child(if self.program_session { "多张图片会交给模型识别. 核对后再填入场次." } else { "多张图片会交给模型识别. 未提供的分轨时间保持空白." }))
+            .child(div().text_size(px(12.)).text_color(rgb(0x66647a)).child(if self.program_session { "多张图片会交给模型识别. 核对后再填入场次." } else { "多张图片会交给模型识别. 也可以按上面的场次联网查询, 不用再截图. 未提供的分轨时间保持空白." }))
             .child(div().text_size(px(12.)).text_color(rgb(0x5a3da8)).child(self.program_note.clone()))
             .child(if self.program_session { div().text_size(px(14.)).child("核对场次信息") } else { div().text_size(px(14.)).child("场次与曲目") })
             .child(fields)
@@ -2161,6 +2173,12 @@ impl Studio {
                     .child(div().text_size(px(12.)).text_color(rgb(0x66647a)).child("查询会把弹窗里的场次字段发给模型."))
             } else {
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(plain_btn(Button::new("program-web").label("联网查询节目单").disabled(self.busy).on_click(cx.listener(|this, _, _, cx| this.search_program_web(cx)))))
+                    .child(div().text_size(px(12.)).text_color(rgb(0x66647a)).child("用弹窗里的演奏家, 日期, 音乐厅查找曲目."))
             })
             .child(hits)
             .child(
@@ -2236,6 +2254,42 @@ impl Studio {
             Ok(text) => JobMsg::Import { cd: false, include_tracks: !session, text, task: task.into(), request: String::new(), images: files },
             Err(error) => JobMsg::Done { operation: "模型识别", result: Err(error.to_string()) },
         });
+    }
+
+    fn search_program_web(&mut self, cx: &mut Context<Self>) {
+        let clues = self.program_clues(cx);
+        if clues.as_object().is_none_or(|fields| fields.is_empty()) {
+            self.program_note = "请先填写演奏家, 日期, 音乐厅等已知场次信息.".into();
+            cx.notify();
+            return;
+        }
+        self.ai_retry = Some(super::AiRetry { task: "program-search".into(), text: clues.to_string(), images: Vec::new() });
+        let config = llm::config_after_endpoint_change(&self.llm, read_llm(self, cx));
+        self.program_note = "正在联网查找节目单…".into();
+        self.spawn_job(cx, move || match llm::search_program(&config, &clues) {
+            Ok(items) => JobMsg::Programs(Ok(items)),
+            Err(error) => JobMsg::Programs(Err(error.to_string())),
+        });
+    }
+
+    fn use_program_hit(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.program_hits.get(index).cloned() else { return };
+        let count = hit.tracks.len();
+        self.program_pending = Some(llm::render_program(&hit));
+        self.program_note = format!("已填入 {count} 首曲目. 请核对后再点「填入分轨页」.");
+        cx.notify();
+    }
+
+    fn program_clues(&self, cx: &gpui_kit::App) -> serde_json::Value {
+        let mut clues = serde_json::Map::new();
+        for (index, (key, _)) in super::PROGRAM_FIELDS.iter().enumerate() {
+            let Some(input) = self.program_inputs.get(index) else { continue };
+            let value = super::text(input, cx).trim().to_string();
+            if !value.is_empty() && *key != "origin" {
+                clues.insert((*key).to_string(), serde_json::Value::String(value));
+            }
+        }
+        serde_json::Value::Object(clues)
     }
 
     fn search_program_session(&mut self, cx: &mut Context<Self>) {
@@ -2440,6 +2494,38 @@ impl Studio {
             self.load_disc(window, cx);
         }
         self.status = "已把勾选的内容填入 CD 页. 请再核对轨号.".into();
+    }
+
+    fn model_all_names(&mut self, cx: &mut Context<Self>) {
+        self.pull(cx);
+        let Some(project) = self.project().cloned() else {
+            self.show_error("请先打开项目.", cx);
+            return;
+        };
+        let named = project.tracks.iter().filter(|track| !track.tags.title.trim().is_empty()).count();
+        let tracks = project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, track)| {
+                let title = track.tags.title.trim();
+                if title.is_empty() { None } else { Some(serde_json::json!({"index": index, "title": title, "composer": track.tags.composer.trim()})) }
+            })
+            .take(40)
+            .collect::<Vec<_>>();
+        if tracks.is_empty() {
+            self.show_error("请先填写曲目名.", cx);
+            return;
+        }
+        let request = serde_json::json!({"tracks": tracks}).to_string();
+        self.ai_retry = Some(super::AiRetry { task: "batch-names".into(), text: request.clone(), images: Vec::new() });
+        let config = llm::config_after_endpoint_change(&self.llm, read_llm(self, cx));
+        self.status = if named > 40 { "一次最多匹配 40 首. 正在请模型核对…".into() } else { "正在用模型匹配全部曲目…".into() };
+        let count = project.tracks.len();
+        self.spawn_job(cx, move || match llm::match_names(&config, &request, count) {
+            Ok(items) => JobMsg::NameMatches(Ok(items)),
+            Err(error) => JobMsg::NameMatches(Err(error.to_string())),
+        });
     }
 
     fn model_filename(&mut self, cx: &mut Context<Self>) {
@@ -4051,6 +4137,27 @@ impl Studio {
         self.status = "模型已返回. 请在弹窗里勾选要填入的项, 可以修改, 也可以写意见后重新识别.".into();
     }
 
+    pub(super) fn stage_name_matches(&mut self, matches: Vec<llm::NameMatch>) {
+        if matches.is_empty() {
+            self.status = "模型没有给出可填的曲名.".into();
+            return;
+        }
+        let current = self.project().map(|project| project.tracks.iter().map(|track| track.tags.title.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        let lines = matches
+            .into_iter()
+            .map(|item| {
+                let shown = current.get(item.index).map(|title| title.trim()).unwrap_or("");
+                let label = if shown.is_empty() { format!("第 {} 轨", item.index + 1) } else { format!("第 {} 轨 (现为 {shown})", item.index + 1) };
+                let mut line = super::AiLine::pair(&format!("track-{}", item.index), &label, &item.title, &item.composer);
+                line.indexes = vec![item.index];
+                line
+            })
+            .collect();
+        let (task, text, images) = self.current_retry("batch-names");
+        self.stage_review("曲目核对", super::AiKind::BatchNames, lines, &task, &text, images);
+        self.status = "曲目建议在弹窗里. 可以修改, 取消勾选, 再填入.".into();
+    }
+
     pub(super) fn stage_names(&mut self) {
         if self.name_hits.is_empty() {
             self.status = "模型没有给出足够明确的曲名.".into();
@@ -4329,6 +4436,7 @@ impl Studio {
                 }
             }
             super::AiKind::Names => self.apply_name_row(&chosen[0], window, cx),
+            super::AiKind::BatchNames => self.apply_name_matches(&chosen, window, cx),
             super::AiKind::Movements => self.apply_movement_rows(&chosen, window, cx),
             super::AiKind::Groups => self.apply_group_rows(&chosen, window, cx),
             super::AiKind::English => self.apply_english_rows(&chosen, window, cx),
@@ -4352,30 +4460,39 @@ impl Studio {
             self.show_error("曲名是空的.", cx);
             return;
         }
-        let composer = row.extra.trim().to_string();
-        {
-            let Some(track) = self.project_mut().and_then(|project| project.tracks.get_mut(track_index)) else { return };
-            track.tags.title = title;
-            if !composer.is_empty() {
-                track.tags.composer = composer;
-            }
-        }
-        let filename = {
-            let Some(project) = self.project() else { return };
-            let rule = names::effective_naming(project);
-            let tags = names::track_tags(project, &project.tracks[track_index], track_index);
-            let mut scratch = project.tracks[track_index].clone();
-            scratch.filename.clear();
-            names::filename_for(&rule, &scratch, &tags, track_index)
+        let filled = {
+            let Some(project) = self.project_mut() else { return };
+            names::fill_matched_name(project, track_index, &title, row.extra.trim())
         };
-        if let Some(track) = self.project_mut().and_then(|project| project.tracks.get_mut(track_index)) {
-            if !filename.is_empty() {
-                track.filename = filename;
-            }
+        if !filled {
+            self.show_error("曲名是空的.", cx);
+            return;
         }
         self.push_track(window, cx);
         self.mark_dirty(cx);
         self.status = "已填入勾选的曲名.".into();
+    }
+
+    fn apply_name_matches(&mut self, rows: &[AiRow], window: &mut Window, cx: &mut Context<Self>) {
+        self.pull(cx);
+        let filled = {
+            let Some(project) = self.project_mut() else { return };
+            let mut filled = 0;
+            for row in rows {
+                let Some(index) = row.indexes.first().copied() else { continue };
+                if names::fill_matched_name(project, index, row.value.trim(), row.extra.trim()) {
+                    filled += 1;
+                }
+            }
+            filled
+        };
+        if filled == 0 {
+            self.show_error("没有可填的曲名.", cx);
+            return;
+        }
+        self.push_track(window, cx);
+        self.mark_dirty(cx);
+        self.status = format!("已填入 {filled} 条曲目.").into();
     }
 
     fn apply_movement_rows(&mut self, rows: &[AiRow], window: &mut Window, cx: &mut Context<Self>) {
@@ -4528,6 +4645,27 @@ impl Studio {
                         Err(error) => JobMsg::Groups(Err(error.to_string())),
                     },
                     Err(error) => JobMsg::Groups(Err(error.to_string())),
+                });
+            }
+            "program-search" => {
+                let mut clues = serde_json::from_str::<serde_json::Value>(&original).unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(object) = clues.as_object_mut() {
+                    object.insert("comment".into(), serde_json::Value::String(note.trim().to_string()));
+                }
+                self.spawn_job(cx, move || match llm::search_program(&config, &clues) {
+                    Ok(items) => JobMsg::Programs(Ok(items)),
+                    Err(error) => JobMsg::Programs(Err(error.to_string())),
+                });
+            }
+            "batch-names" => {
+                let count = serde_json::from_str::<serde_json::Value>(&original)
+                    .ok()
+                    .and_then(|value| value.get("tracks").and_then(serde_json::Value::as_array))
+                    .map(|items| items.iter().filter_map(|item| item.get("index").and_then(serde_json::Value::as_u64)).max().map(|number| number as usize + 1).unwrap_or(0))
+                    .unwrap_or(0);
+                self.spawn_job(cx, move || match llm::match_names(&config, &sent, count) {
+                    Ok(items) => JobMsg::NameMatches(Ok(items)),
+                    Err(error) => JobMsg::NameMatches(Err(error.to_string())),
                 });
             }
             "filenames" => {

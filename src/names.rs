@@ -324,6 +324,27 @@ pub fn track_tags(project: &Project, track: &Track, index: usize) -> Tags {
     tags
 }
 
+pub fn fill_matched_name(project: &mut Project, index: usize, title: &str, composer: &str) -> bool {
+    let title = title.trim();
+    if title.is_empty() || index >= project.tracks.len() || title.chars().count() > 280 {
+        return false;
+    }
+    let composer = composer.trim().chars().take(280).collect::<String>();
+    project.tracks[index].tags.title = title.to_string();
+    if !composer.is_empty() {
+        project.tracks[index].tags.composer = composer;
+    }
+    let rule = effective_naming(project);
+    let tags = track_tags(project, &project.tracks[index], index);
+    let mut scratch = project.tracks[index].clone();
+    scratch.filename.clear();
+    let filename = filename_for(&rule, &scratch, &tags, index);
+    if !filename.is_empty() {
+        project.tracks[index].filename = filename;
+    }
+    true
+}
+
 pub fn filename_for(rule: &str, track: &Track, tags: &Tags, index: usize) -> String {
     let stem = source_stem(&track.source);
     let custom = track.filename.trim();
@@ -1032,6 +1053,32 @@ mod tests {
         track.tags.title = "Sonata".into();
         let tags = track_tags(&project, &track, 0);
         assert_eq!(filename_for("{Track} - {Title}", &track, &tags, 0), "01 - Sonata");
+    }
+
+    #[test]
+    fn a_matched_title_fills_one_track_and_leaves_the_others() {
+        let mut project = Project::blank();
+        project.tracks.push(Track::blank());
+        project.tracks[0].tags.title = "月光".into();
+        project.tracks[0].tags.composer = "贝多芬".into();
+        project.tracks[0].filename = "keep-me".into();
+        project.tracks[1].tags.title = "船歌".into();
+        project.tracks[1].tags.composer = "肖邦".into();
+        assert!(fill_matched_name(&mut project, 0, "  Piano Sonata No. 14  ", "Ludwig van Beethoven"));
+        assert_eq!(project.tracks[0].tags.title, "Piano Sonata No. 14");
+        assert_eq!(project.tracks[0].tags.composer, "Ludwig van Beethoven");
+        assert_eq!(project.tracks[0].filename, "01 - Piano Sonata No. 14");
+        assert_eq!(project.tracks[1].tags.title, "船歌");
+        assert_eq!(project.tracks[1].filename, "");
+        assert!(fill_matched_name(&mut project, 1, "Barcarolle", "  "));
+        assert_eq!(project.tracks[1].tags.composer, "肖邦");
+        assert_eq!(project.tracks[1].filename, "02 - Barcarolle");
+        assert!(!fill_matched_name(&mut project, 0, "   ", "Bach"));
+        assert!(!fill_matched_name(&mut project, 5, "Prelude", "Bach"));
+        assert_eq!(project.tracks[0].tags.title, "Piano Sonata No. 14");
+        let huge = "A".repeat(281);
+        assert!(!fill_matched_name(&mut project, 0, &huge, "Bach"));
+        assert_eq!(project.tracks[0].tags.composer, "Ludwig van Beethoven");
     }
 
     #[test]
