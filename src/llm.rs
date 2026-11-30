@@ -729,7 +729,10 @@ pub fn parse_name_matches(raw: &str, count: usize) -> StudioResult<Vec<NameMatch
     let items = json.get("matches").and_then(Value::as_array).ok_or_else(|| StudioError::new("模型没有返回曲目匹配."))?;
     let mut used = vec![false; count];
     let mut matches = Vec::new();
-    for item in items.iter().take(count) {
+    for item in items.iter().take(160) {
+        if matches.len() == count {
+            break;
+        }
         let Some(index) = item.get("index").and_then(Value::as_u64).map(|number| number as usize) else {
             continue;
         };
