@@ -121,6 +121,17 @@ pub fn source_stem(source: &str) -> String {
         .unwrap_or_default()
 }
 
+fn saved_filename_stem(name: &str) -> String {
+    let name = name.trim();
+    let ext = Path::new(name).extension().and_then(|item| item.to_str()).unwrap_or("").to_ascii_lowercase();
+    const MEDIA: &[&str] = &["wav", "flac", "mp3", "mkv", "ape", "m4a", "aac", "aiff", "aif", "ogg", "opus", "wv", "jpg", "jpeg", "png", "webp"];
+    if MEDIA.iter().any(|item| *item == ext) {
+        Path::new(name).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string())
+    } else {
+        name.to_string()
+    }
+}
+
 pub fn joined_end(tracks: &[Track], index: usize, join: bool) -> String {
     let track = &tracks[index];
     if !track.end.trim().is_empty() || !join || track.source.is_empty() {
@@ -375,7 +386,7 @@ pub fn filename_for(rule: &str, track: &Track, tags: &Tags, index: usize) -> Str
         }
         replaced
     } else {
-        source_stem(custom)
+        saved_filename_stem(custom)
     };
     sanitize_leaf(&base, 180)
 }
@@ -1053,6 +1064,28 @@ mod tests {
         track.tags.title = "Sonata".into();
         let tags = track_tags(&project, &track, 0);
         assert_eq!(filename_for("{Track} - {Title}", &track, &tags, 0), "01 - Sonata");
+    }
+
+    #[test]
+    fn a_saved_filename_keeps_opus_numbers_after_a_period() {
+        let project = Project::blank();
+        let mut track = Track::blank();
+        track.tags.title = "Egmont Overture, Op. 84".into();
+        track.filename = "01 - Egmont Overture, Op. 84".into();
+        let tags = track_tags(&project, &track, 0);
+        assert_eq!(filename_for("{Track} - {Title}", &track, &tags, 0), "01 - Egmont Overture, Op. 84");
+        track.filename = "02 - Piano Concerto No. 4 in G major, Op. 58.flac".into();
+        assert_eq!(filename_for("{Track} - {Title}", &track, &tags, 1), "02 - Piano Concerto No. 4 in G major, Op. 58");
+        track.filename = "03 - Symphony No. 5 in C minor, Op. 67.wav".into();
+        assert_eq!(filename_for("{Track} - {Title}", &track, &tags, 2), "03 - Symphony No. 5 in C minor, Op. 67");
+        track.filename.clear();
+        track.tags.title = "Symphony No. 5 in C minor, Op. 67".into();
+        track.source = "live take, Op. 67.flac".into();
+        let tags = track_tags(&project, &track, 2);
+        assert_eq!(filename_for("{Track} - {Title}", &track, &tags, 2), "03 - Symphony No. 5 in C minor, Op. 67");
+        assert_eq!(filename_for("{Source}", &track, &tags, 2), "live take, Op. 67");
+        track.filename = "K. 331".into();
+        assert_eq!(filename_for("{Track} - {Title}", &track, &tags, 0), "K. 331");
     }
 
     #[test]
